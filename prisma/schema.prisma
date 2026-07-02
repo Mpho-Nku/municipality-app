@@ -1,0 +1,302 @@
+// ─────────────────────────────────────────────────────────────────────────────
+// DATABASE PROVIDER
+// Development  → provider = "sqlite"  + DATABASE_URL="file:./dev.db"
+// Production   → provider = "postgresql" + DATABASE_URL="postgresql://..."
+//                Install @prisma/adapter-pg and update src/lib/db.ts accordingly.
+// ─────────────────────────────────────────────────────────────────────────────
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String    @unique
+  emailVerified DateTime?
+  image         String?
+  role          UserRole  @default(user)
+  department    String?
+  skills        String?
+  onLeave       Boolean   @default(false)
+  leaveFrom     DateTime?
+  leaveTo       DateTime?
+  accounts         Account[]
+  sessions         Session[]
+  reports          Report[]          @relation("ReportSubmitter")
+  assignedReports  Report[]          @relation("ReportAssignee")
+  assignedByMe     Report[]          @relation("ReportAssigner")
+  staffRequest     StaffRequest?
+  removalRequest   RemovalRequest?
+  notifications    Notification[]
+  comments         Comment[]
+  assignedIssues   Issue[]           @relation("IssueAssignee")
+  createdIssues    Issue[]           @relation("IssueCreator")
+
+  @@index([role])           // notifyAllResidents, staff queries
+  @@index([role, department]) // department staff lookups
+}
+
+model Account {
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([provider, providerAccountId])
+  @@index([userId])
+}
+
+model Session {
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model VerificationToken {
+  identifier String
+  token      String
+  expires    DateTime
+
+  @@id([identifier, token])
+}
+
+model Notification {
+  id        String   @id @default(cuid())
+  userId    String
+  type      String
+  title     String
+  body      String?
+  link      String?
+  read      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, read])
+  @@index([userId, createdAt]) // pagination on notification feed
+}
+
+model StaffRequest {
+  id         String   @id @default(cuid())
+  userId     String   @unique
+  department String
+  message    String?
+  createdAt  DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model GarbageCollection {
+  id            String   @id @default(cuid())
+  area          String
+  scheduledDate DateTime
+  status        String   @default("scheduled") // scheduled | cancelled | completed
+  note          String?
+  truckId       String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([scheduledDate, status]) // upcoming collections query
+}
+
+model ServiceAnnouncement {
+  id        String    @id @default(cuid())
+  title     String
+  body      String
+  type      String    @default("general") // water_outage | load_shedding | road_closure | maintenance | general
+  area      String?
+  status    String    @default("active")  // active | resolved
+  startsAt  DateTime  @default(now())
+  endsAt    DateTime?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  @@index([status, startsAt])
+}
+
+model RemovalRequest {
+  id         String   @id @default(cuid())
+  userId     String   @unique
+  department String
+  reason     String?
+  createdAt  DateTime @default(now())
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model StaffInvite {
+  id         String    @id @default(cuid())
+  email      String    @unique
+  role       UserRole  @default(staff)
+  department String?
+  skills     String?
+  note       String?
+  createdAt  DateTime  @default(now())
+  expiresAt  DateTime?
+  usedAt     DateTime?
+  usedById   String?
+
+  @@index([email])
+}
+
+model Report {
+  id              String         @id @default(cuid())
+  referenceNumber String         @unique
+  category        String
+  subType         String?
+  description     String
+  severity        Severity       @default(medium)
+  status          ReportStatus   @default(submitted)
+  latitude        Float
+  longitude       Float
+  address         String
+  photoUrl        String?
+  routedTo        String
+  userId          String?
+  assignedToId    String?
+  assignedById    String?
+  assignedAt        DateTime?
+  lastEscalatedAt   DateTime?
+  rating            Int?
+  ratingComment     String?
+  ratedAt           DateTime?
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  user          User?          @relation("ReportSubmitter", fields: [userId], references: [id], onDelete: SetNull)
+  assignedTo    User?          @relation("ReportAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
+  assignedBy    User?          @relation("ReportAssigner", fields: [assignedById], references: [id], onDelete: SetNull)
+  reporter      Reporter?
+  statusUpdates StatusUpdate[]
+  comments      Comment[]
+  issues        Issue[]
+
+  @@index([status])
+  @@index([status, createdAt])     // open reports sorted by date (dashboard)
+  @@index([category])
+  @@index([severity])
+  @@index([createdAt])
+  @@index([userId])
+  @@index([assignedToId])          // staff workload queries
+  @@index([assignedToId, status])  // active reports per staff member
+  @@index([routedTo])              // department filtering
+  @@index([routedTo, status])      // department open report count
+}
+
+model Reporter {
+  id           String  @id @default(cuid())
+  reportId     String  @unique
+  name         String?
+  email        String?
+  phone        String?
+  wantsUpdates Boolean @default(false)
+  anonymous    Boolean @default(false)
+
+  report Report @relation(fields: [reportId], references: [id], onDelete: Cascade)
+}
+
+model StatusUpdate {
+  id        String       @id @default(cuid())
+  reportId  String
+  status    ReportStatus
+  note      String?
+  createdAt DateTime     @default(now())
+
+  report Report @relation(fields: [reportId], references: [id], onDelete: Cascade)
+
+  @@index([reportId])
+  @@index([reportId, createdAt]) // timeline queries
+}
+
+model Comment {
+  id        String      @id @default(cuid())
+  reportId  String
+  userId    String?
+  body      String
+  type      CommentType @default(comment)
+  createdAt DateTime    @default(now())
+
+  report Report @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  user   User?  @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([reportId])
+  @@index([reportId, createdAt])
+}
+
+model PublicMeeting {
+  id              String    @id @default(cuid())
+  title           String
+  type            String    @default("council_meeting")
+  description     String
+  location        String?
+  virtualLink     String?
+  agenda          String?
+  startsAt        DateTime
+  durationMinutes Int?
+  status          String    @default("upcoming")   // upcoming | cancelled | completed
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([startsAt, status])
+  @@index([status])
+}
+
+model Issue {
+  id           String    @id @default(cuid())
+  reportId     String
+  title        String
+  status       String    @default("open")        // open | in_progress | done
+  priority     String    @default("medium")      // low | medium | high
+  assignedToId String?
+  dueDate      DateTime?
+  createdById  String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  report     Report @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  assignedTo User?  @relation("IssueAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
+  createdBy  User?  @relation("IssueCreator",  fields: [createdById],  references: [id], onDelete: SetNull)
+
+  @@index([reportId])
+  @@index([reportId, status])
+}
+
+enum CommentType {
+  comment
+  escalation
+  reassignment_request
+}
+
+enum UserRole {
+  user
+  staff
+  admin
+}
+
+enum Severity {
+  low
+  medium
+  high
+}
+
+enum ReportStatus {
+  submitted
+  in_review
+  assigned
+  resolved
+  closed
+}
